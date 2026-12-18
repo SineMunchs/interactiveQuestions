@@ -621,6 +621,11 @@ $('#pane-list').addEventListener('click', async (e) => {
   const b = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
   if (!b) return;
   e.preventDefault();
+  if (b.hasAttribute('data-export-answers')) {
+    await reload(); // Få de allernyeste svar med
+    render();
+    return exportCSV(sessions, `alle-svar-${new Date().toLocaleDateString('sv-SE')}`, false);
+  }
   if (b.hasAttribute('data-export-all')) return exportCSV(sessions, 'think-aloud-alle-sessioner');
   if (b.hasAttribute('data-reset-sessions')) {
     if (!confirm('Slet alle testsessioner, svar og noter? Spørgsmål og indhold bevares. Det kan ikke fortrydes.')) return;
@@ -749,6 +754,9 @@ function entryCard(s: Session, e: SessionEntry, opts: { showWho?: boolean; showQ
   </article>`;
 }
 
+const downloadBar = () =>
+  `<div class="download-bar"><button class="btn-s" data-export-answers ${allEntries().length ? '' : 'disabled'}>⤓ Download alle svar</button></div>`;
+
 function renderResultsList() {
   const pane = $('#pane-list');
   if (typeName === 'search') {
@@ -763,9 +771,10 @@ function renderResultsList() {
         <strong>Sessioner</strong>
         <span class="grow"></span>
         <button class="icon-btn" data-refresh title="Hent nye svar">↻</button>
-        <button class="icon-btn" data-export-all title="Eksportér alle svar som CSV" ${sessions.length ? '' : 'disabled'}>⤓</button>
+        <button class="icon-btn" data-export-all title="Eksportér svar og klik som CSV" ${sessions.length ? '' : 'disabled'}>⤓</button>
         <button class="danger" data-reset-sessions ${sessions.length ? '' : 'disabled'}>Nulstil svar</button>
       </header>
+      ${downloadBar()}
       <nav class="pane-list docs">
         ${
           sessions.length
@@ -795,6 +804,7 @@ function renderResultsList() {
   ];
   pane.innerHTML = `
     <header class="pane-head"><a class="back-link" href="#" aria-label="Tilbage">‹</a><strong>Svar pr. spørgsmål</strong></header>
+    ${downloadBar()}
     <nav class="pane-list docs">${rows
       .map(
         (r) => `<a href="#answers/${r.id}" class="item doc ${docId === r.id ? 'on' : ''}">
@@ -1004,17 +1014,21 @@ async function resultsClick(b: HTMLButtonElement) {
 }
 
 // CSV med semikolon og BOM, så den åbner korrekt i dansk Excel
-function exportCSV(list: Session[], name: string) {
-  const cell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const head = ['session', 'deltager', 'type', 'spørgsmål', 'skærm', 'tekst', 'mål', 'handling', 'kilde', 'tidspunkt', 'sekunder_fra_start'];
-  const rows = list.flatMap((s) => [
+function exportCSV(list: Session[], name: string, includeClicks = true) {
+  // Deltagertekst, der ligner en formel, får en apostrof foran, så Excel ikke kører den
+  const cell = (v: unknown) => `"${String(v ?? '').replace(/^(?=[=+\-@\t\r])/, typeof v === 'string' ? "'" : '').replace(/"/g, '""')}"`;
+  // Svarene nummereres på tværs af alle sessioner (ældste først), så et svar har samme nr. i alle eksporter
+  const oldestFirst = (a: Session, b: Session) => a.startedAt - b.startedAt;
+  const nr = new Map([...sessions].sort(oldestFirst).flatMap((s) => s.entries).map((e, i) => [e, i + 1]));
+  const head = ['nr', 'session', 'deltager', 'type', 'spørgsmål', 'skærm', 'tekst', 'mål', 'handling', 'kilde', 'tidspunkt', 'sekunder_fra_start'];
+  const rows = [...list].sort(oldestFirst).flatMap((s) => [
     ...s.entries.map((e) =>
-      [s._id, s.participant, ENTRY_LABEL[e.type], e.question ?? '', screenName(e.screen), e.text, '', '', e.source === 'voice' ? 'diktat' : 'skrevet', new Date(e.t).toISOString(), Math.round((e.t - s.startedAt) / 1000)]
+      [nr.get(e), s._id, s.participant, ENTRY_LABEL[e.type], e.question ?? '', screenName(e.screen), e.text, '', '', e.source === 'voice' ? 'diktat' : 'skrevet', new Date(e.t).toISOString(), Math.round((e.t - s.startedAt) / 1000)]
         .map(cell)
         .join(';'),
     ),
-    ...clickEvents(s).map((ev) =>
-      [s._id, s.participant, 'Klik', '', screenName(ev.screen), clickLabel(ev), ev.target ?? '', ev.action ?? '', '', new Date(ev.t).toISOString(), Math.round((ev.t - s.startedAt) / 1000)]
+    ...(includeClicks ? clickEvents(s) : []).map((ev) =>
+      ['', s._id, s.participant, 'Klik', '', screenName(ev.screen), clickLabel(ev), ev.target ?? '', ev.action ?? '', '', new Date(ev.t).toISOString(), Math.round((ev.t - s.startedAt) / 1000)]
         .map(cell)
         .join(';'),
     ),
