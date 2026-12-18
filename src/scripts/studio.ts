@@ -621,6 +621,11 @@ $('#pane-list').addEventListener('click', async (e) => {
   const b = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
   if (!b) return;
   e.preventDefault();
+  if (b.hasAttribute('data-export-page')) {
+    await reload();
+    render();
+    return printOnePage();
+  }
   if (b.hasAttribute('data-export-all') || b.hasAttribute('data-export-answers')) {
     const qaOnly = b.hasAttribute('data-export-answers');
     await reload(); // Få de allernyeste svar med
@@ -709,6 +714,7 @@ const downloadBar = () =>
   `<div class="download-bar">
     <button class="btn-s" data-export-all ${allEntries().length ? '' : 'disabled'}>⤓ Download alt</button>
     <button class="btn-s" data-export-answers ${allEntries().some(({ e }) => e.type !== 'thought') ? '' : 'disabled'}>⤓ Download navn, spørgsmål og svar</button>
+    <button class="btn-s" data-export-page ${allEntries().some(({ e }) => e.type !== 'thought') ? '' : 'disabled'}>⤓ Spørgsmål og svar på 1 side (PDF)</button>
   </div>`;
 
 function renderResultsList() {
@@ -915,13 +921,63 @@ async function resultsClick(b: HTMLButtonElement) {
   }
 }
 
+// Svarene nummereres på tværs af alle sessioner (ældste først), så et svar har samme nr. i alle eksporter
+const oldestFirst = (a: Session, b: Session) => a.startedAt - b.startedAt;
+const answerNumbers = () => new Map([...sessions].sort(oldestFirst).flatMap((s) => s.entries).map((e, i) => [e, i + 1]));
+
+// A4-ark med nr, navn, spørgsmål og svar
+function onePageHTML() {
+  const nr = answerNumbers();
+  const rows = [...sessions].sort(oldestFirst).flatMap((s) =>
+    s.entries
+      .filter((e) => e.type !== 'thought')
+      .map((e) => `<tr><td>${nr.get(e)}</td><td>${esc(s.participant)}</td><td>${esc(e.question ?? '')}</td><td>${esc(e.text)}</td></tr>`),
+  );
+  return `<!doctype html><html lang="da"><head><meta charset="utf-8"><title>Spørgsmål og svar</title><style>
+    @page { size: A4 portrait; margin: 10mm; }
+    body { margin: 0; width: 190mm; font: 11pt/1.35 Helvetica, Arial, sans-serif; color: #000; }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    th, td { border: 1px solid #bbb; padding: .3em .5em; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+    td:last-child { white-space: pre-wrap; }
+    tr { break-inside: avoid; }
+    th:nth-child(1) { width: 7%; } th:nth-child(2) { width: 15%; } th:nth-child(3) { width: 36%; }
+  </style></head><body><table><thead><tr><th>Nr</th><th>Navn</th><th>Spørgsmål</th><th>Svar</th></tr></thead><tbody>${rows.join('')}</tbody></table></body></html>`;
+}
+
+// Gør teksten mindre, til alt kan være på én side – men aldrig under 5 pt, så den stadig kan læses
+function fitOnePage(doc: Document) {
+  const maxHeight = (270 / 25.4) * 96; // 277 mm kan bruges; lidt luft til udskriftsforskelle
+  for (let pt = 11; pt >= 5; pt -= 0.25) {
+    doc.body.style.fontSize = `${pt}pt`;
+    if (doc.body.getBoundingClientRect().height <= maxHeight) return true;
+  }
+  return false;
+}
+
+function printOnePage() {
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'position:fixed;left:-9999px;top:0;width:210mm;height:297mm;border:0';
+  document.body.append(frame);
+  const win = frame.contentWindow!;
+  win.document.open();
+  win.document.write(onePageHTML());
+  win.document.close();
+  if (!fitOnePage(win.document)) toast('Der er for mange svar til én læsbar side – filen fylder flere sider');
+  const title = document.title; // Browseren foreslår sidens titel som filnavn
+  document.title = `spørgsmål-og-svar-${new Date().toLocaleDateString('sv-SE')}`;
+  win.addEventListener('afterprint', () => {
+    document.title = title;
+    setTimeout(() => frame.remove());
+  });
+  win.focus();
+  win.print();
+}
+
 // CSV med semikolon og BOM, så den åbner korrekt i dansk Excel
 function exportCSV(list: Session[], name: string, qaOnly = false) {
   // Deltagertekst, der ligner en formel, får en apostrof foran, så Excel ikke kører den
   const cell = (v: unknown) => `"${String(v ?? '').replace(/^(?=[=+\-@\t\r])/, typeof v === 'string' ? "'" : '').replace(/"/g, '""')}"`;
-  // Svarene nummereres på tværs af alle sessioner (ældste først), så et svar har samme nr. i alle eksporter
-  const oldestFirst = (a: Session, b: Session) => a.startedAt - b.startedAt;
-  const nr = new Map([...sessions].sort(oldestFirst).flatMap((s) => s.entries).map((e, i) => [e, i + 1]));
+  const nr = answerNumbers();
   const head = qaOnly ? ['nr', 'deltager', 'spørgsmål', 'svar'] : ['nr', 'session', 'deltager', 'type', 'spørgsmål', 'skærm', 'tekst', 'kilde', 'tidspunkt', 'sekunder_fra_start'];
   const rows = [...list].sort(oldestFirst).flatMap((s) => qaOnly
     ? s.entries.filter((e) => e.type !== 'thought').map((e) => [nr.get(e), s.participant, e.question ?? '', e.text].map(cell).join(';'))
