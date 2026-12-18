@@ -624,7 +624,7 @@ $('#pane-list').addEventListener('click', async (e) => {
   if (b.hasAttribute('data-export-answers')) {
     await reload(); // Få de allernyeste svar med
     render();
-    return exportCSV(sessions, `alle-svar-${new Date().toLocaleDateString('sv-SE')}`, false);
+    return exportCSV(sessions, `spørgsmål-og-svar-${new Date().toLocaleDateString('sv-SE')}`, true);
   }
   if (b.hasAttribute('data-export-all')) return exportCSV(sessions, 'think-aloud-alle-sessioner');
   if (b.hasAttribute('data-reset-sessions')) {
@@ -755,7 +755,7 @@ function entryCard(s: Session, e: SessionEntry, opts: { showWho?: boolean; showQ
 }
 
 const downloadBar = () =>
-  `<div class="download-bar"><button class="btn-s" data-export-answers ${allEntries().length ? '' : 'disabled'}>⤓ Download alle svar</button></div>`;
+  `<div class="download-bar"><button class="btn-s" data-export-answers ${allEntries().some(({ e }) => e.type !== 'thought') ? '' : 'disabled'}>⤓ Download spørgsmål og svar</button></div>`;
 
 function renderResultsList() {
   const pane = $('#pane-list');
@@ -1014,20 +1014,22 @@ async function resultsClick(b: HTMLButtonElement) {
 }
 
 // CSV med semikolon og BOM, så den åbner korrekt i dansk Excel
-function exportCSV(list: Session[], name: string, includeClicks = true) {
+function exportCSV(list: Session[], name: string, qaOnly = false) {
   // Deltagertekst, der ligner en formel, får en apostrof foran, så Excel ikke kører den
   const cell = (v: unknown) => `"${String(v ?? '').replace(/^(?=[=+\-@\t\r])/, typeof v === 'string' ? "'" : '').replace(/"/g, '""')}"`;
   // Svarene nummereres på tværs af alle sessioner (ældste først), så et svar har samme nr. i alle eksporter
   const oldestFirst = (a: Session, b: Session) => a.startedAt - b.startedAt;
   const nr = new Map([...sessions].sort(oldestFirst).flatMap((s) => s.entries).map((e, i) => [e, i + 1]));
-  const head = ['nr', 'session', 'deltager', 'type', 'spørgsmål', 'skærm', 'tekst', 'mål', 'handling', 'kilde', 'tidspunkt', 'sekunder_fra_start'];
-  const rows = [...list].sort(oldestFirst).flatMap((s) => [
+  const head = qaOnly ? ['nr', 'deltager', 'spørgsmål', 'svar'] : ['nr', 'session', 'deltager', 'type', 'spørgsmål', 'skærm', 'tekst', 'mål', 'handling', 'kilde', 'tidspunkt', 'sekunder_fra_start'];
+  const rows = [...list].sort(oldestFirst).flatMap((s) => qaOnly
+    ? s.entries.filter((e) => e.type !== 'thought').map((e) => [nr.get(e), s.participant, e.question ?? '', e.text].map(cell).join(';'))
+    : [
     ...s.entries.map((e) =>
       [nr.get(e), s._id, s.participant, ENTRY_LABEL[e.type], e.question ?? '', screenName(e.screen), e.text, '', '', e.source === 'voice' ? 'diktat' : 'skrevet', new Date(e.t).toISOString(), Math.round((e.t - s.startedAt) / 1000)]
         .map(cell)
         .join(';'),
     ),
-    ...(includeClicks ? clickEvents(s) : []).map((ev) =>
+    ...clickEvents(s).map((ev) =>
       ['', s._id, s.participant, 'Klik', '', screenName(ev.screen), clickLabel(ev), ev.target ?? '', ev.action ?? '', '', new Date(ev.t).toISOString(), Math.round((ev.t - s.startedAt) / 1000)]
         .map(cell)
         .join(';'),
